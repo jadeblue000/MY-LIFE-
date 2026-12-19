@@ -350,6 +350,10 @@
       const def = getDefaultState();
       if (!raw || typeof raw !== 'object') return def;
       const merged = { ...def, ...raw };
+      if (!Array.isArray(merged.quotes) || merged.quotes.length === 0) merged.quotes = def.quotes;
+      if (!Number.isInteger(merged.currentQuoteIndex)) merged.currentQuoteIndex = 0;
+      else merged.currentQuoteIndex = ((merged.currentQuoteIndex % merged.quotes.length) + merged.quotes.length) % merged.quotes.length;
+      if (!merged.dailyCheckIn || typeof merged.dailyCheckIn !== 'object') merged.dailyCheckIn = def.dailyCheckIn;
       if (!Array.isArray(merged.habits)) merged.habits = def.habits;
       if (!Array.isArray(merged.tasks)) merged.tasks = def.tasks;
       if (!Array.isArray(merged.books)) merged.books = def.books;
@@ -360,6 +364,7 @@
       if (!merged.fitness || !Array.isArray(merged.fitness.workouts)) merged.fitness = def.fitness;
       if (!merged.study || !Array.isArray(merged.study.subjects)) merged.study = def.study;
       if (!merged.personalGrowth || !Array.isArray(merged.personalGrowth.lifeWheel)) merged.personalGrowth = def.personalGrowth;
+      if (!Array.isArray(merged.personalGrowth.affirmations)) merged.personalGrowth.affirmations = def.personalGrowth.affirmations;
       if (!merged.spiritual || !merged.spiritual.bibleReading) {
         merged.spiritual = def.spiritual;
       } else {
@@ -1418,6 +1423,693 @@
       document.getElementById('modalTitle').textContent = title;
       document.getElementById('modalBody').innerHTML = bodyHtml;
       document.getElementById('modalBackdrop').classList.remove('hidden');
+    }
+
+    function closeModal() {
+      document.getElementById('modalBackdrop').classList.add('hidden');
+      document.getElementById('modalBody').innerHTML = '';
+    }
+
+    function escapeInlineString(value) {
+      return JSON.stringify(String(value))
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function modalField(field) {
+      const id = `modal-field-${field.name}`;
+      const value = field.value === null || field.value === undefined ? '' : String(field.value);
+      let control;
+
+      if (field.type === 'textarea') {
+        control = `<textarea id="${id}" rows="${field.rows || 3}" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-emerald-400" ${field.required ? 'required' : ''}>${escapeHtml(value)}</textarea>`;
+      } else if (field.type === 'select') {
+        control = `<select id="${id}" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-emerald-400" ${field.required ? 'required' : ''}>
+          ${field.options.map(option => `<option value="${escapeHtml(option)}" ${String(option) === value ? 'selected' : ''}>${escapeHtml(option)}</option>`).join('')}
+        </select>`;
+      } else {
+        const numeric = field.type === 'number';
+        control = `<input id="${id}" type="${field.type || 'text'}" value="${escapeHtml(value)}" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-emerald-400" ${field.required ? 'required' : ''} ${numeric && field.min !== undefined ? `min="${field.min}"` : ''} ${numeric && field.max !== undefined ? `max="${field.max}"` : ''} ${numeric && field.step !== undefined ? `step="${field.step}"` : ''}>`;
+      }
+
+      return `<label class="block space-y-1.5">
+        <span class="text-xs font-semibold text-slate-600">${escapeHtml(field.label)}</span>
+        ${control}
+      </label>`;
+    }
+
+    function openRecordModal(title, kind, id, fields) {
+      const handler = `saveModalForm('${kind}', ${escapeInlineString(id || '')})`;
+      openModal(title, `
+        <form id="modalForm" class="space-y-3" onsubmit="return false">
+          ${fields.map(modalField).join('')}
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-600">Annulla</button>
+            <button type="button" onclick="${handler}" class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-white">Salva</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function modalValue(name) {
+      const field = document.getElementById(`modal-field-${name}`);
+      return field ? field.value.trim() : '';
+    }
+
+    function createRecordId(prefix) {
+      return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    }
+
+    function findRecord(collection, id) {
+      return collection.find(item => item.id === id);
+    }
+
+    function saveModalForm(kind, id) {
+      const form = document.getElementById('modalForm');
+      if (!form || !form.reportValidity()) return;
+
+      const numberValue = name => Number(modalValue(name));
+      const textValue = name => modalValue(name);
+      const upsert = (collection, prefix, values, defaults = {}) => {
+        const record = id ? findRecord(collection, id) : null;
+        if (id && !record) {
+          showToast('Elemento non trovato');
+          return false;
+        }
+        if (record) Object.assign(record, values);
+        else collection.push({ id: createRecordId(prefix), ...defaults, ...values });
+        return true;
+      };
+
+      let saved = true;
+      switch (kind) {
+        case 'quote': {
+          const quote = textValue('quote');
+          if (!quote) {
+            showToast('Inserisci una frase');
+            return;
+          }
+          appState.quotes.push(quote);
+          appState.currentQuoteIndex = appState.quotes.length - 1;
+          break;
+        }
+        case 'habit':
+          saved = upsert(appState.habits, 'habit', {
+            title: textValue('title'),
+            area: textValue('area'),
+            time: textValue('time'),
+            freq: textValue('freq')
+          }, { streak: 0, completedDates: [], weekHistory: Array(7).fill(false) });
+          break;
+        case 'task':
+          saved = upsert(appState.tasks, 'task', {
+            date: textValue('date'),
+            time: textValue('time'),
+            title: textValue('title'),
+            priority: textValue('priority'),
+            area: textValue('area')
+          }, { done: false });
+          break;
+        case 'workout':
+          saved = upsert(appState.fitness.workouts, 'workout', {
+            type: textValue('type'),
+            date: textValue('date'),
+            duration: numberValue('duration'),
+            intensity: textValue('intensity'),
+            notes: textValue('notes')
+          });
+          break;
+        case 'book':
+          saved = upsert(appState.books, 'book', {
+            title: textValue('title'),
+            author: textValue('author'),
+            totalPages: numberValue('totalPages'),
+            currentPages: Math.min(numberValue('totalPages'), numberValue('currentPages')),
+            status: textValue('status'),
+            rating: numberValue('rating'),
+            note: textValue('note')
+          });
+          break;
+        case 'subject':
+          saved = upsert(appState.study.subjects, 'subject', {
+            name: textValue('name'),
+            progress: numberValue('progress'),
+            nextTopic: textValue('nextTopic')
+          });
+          break;
+        case 'hobby':
+          saved = upsert(appState.hobbies, 'hobby', {
+            title: textValue('title'),
+            category: textValue('category'),
+            status: textValue('status'),
+            lastSession: textValue('lastSession') || 'Nuovo',
+            idea: textValue('idea')
+          });
+          break;
+        case 'goal': {
+          const milestonesText = textValue('milestones');
+          const previous = id ? findRecord(appState.goals, id) : null;
+          const oldMilestones = previous?.milestones || [];
+          const milestones = milestonesText.split('\n').map(line => line.trim()).filter(Boolean).map((text, index) => ({
+            id: oldMilestones[index]?.id || createRecordId('milestone'),
+            text,
+            done: oldMilestones[index]?.done || false
+          }));
+          saved = upsert(appState.goals, 'goal', {
+            title: textValue('title'),
+            area: textValue('area'),
+            term: textValue('term'),
+            milestones
+          });
+          break;
+        }
+        case 'health':
+          Object.assign(appState.health, {
+            sleepHours: numberValue('sleepHours'),
+            sleepQuality: textValue('sleepQuality'),
+            notes: textValue('notes')
+          });
+          break;
+        case 'fitnessGoal':
+          appState.fitness.weeklyGoal = numberValue('weeklyGoal');
+          break;
+        case 'journal':
+          Object.assign(appState.personalGrowth, {
+            journalPrompt: textValue('journalPrompt'),
+            journalEntry: textValue('journalEntry')
+          });
+          break;
+        case 'affirmation':
+          appState.personalGrowth.affirmations.push(textValue('affirmation'));
+          break;
+        case 'bible':
+          Object.assign(appState.spiritual.bibleReading, {
+            plan: textValue('plan'),
+            currentBook: textValue('currentBook'),
+            lastRead: textValue('lastRead'),
+            chaptersRead: numberValue('chaptersRead'),
+            notes: textValue('notes')
+          });
+          break;
+        case 'personalStudy':
+          saved = upsert(appState.spiritual.personalStudies, 'study', {
+            title: textValue('title'),
+            verse: textValue('verse'),
+            status: textValue('status'),
+            notes: textValue('notes')
+          });
+          break;
+        case 'studyIdea':
+          saved = upsert(appState.spiritual.studyIdeas, 'idea', {
+            topic: textValue('topic'),
+            category: textValue('category')
+          });
+          break;
+        default:
+          showToast('Tipo di modulo non riconosciuto');
+          return;
+      }
+
+      if (!saved) return;
+      closeModal();
+      saveState(false);
+      renderNavigation();
+      renderCurrentSection();
+    }
+
+    function openAddQuoteModal() {
+      openRecordModal('Aggiungi una frase', 'quote', '', [
+        { name: 'quote', label: 'La tua frase', type: 'textarea', required: true }
+      ]);
+    }
+
+    function nextQuote() {
+      if (!Array.isArray(appState.quotes) || appState.quotes.length === 0) {
+        appState.quotes = getDefaultState().quotes;
+      }
+      const currentIndex = Number.isInteger(appState.currentQuoteIndex) ? appState.currentQuoteIndex : 0;
+      appState.currentQuoteIndex = (currentIndex + 1) % appState.quotes.length;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function setDailyMood(mood) {
+      const today = getTodayStr();
+      const checkIn = appState.dailyCheckIn[today] || { mood: '😊', energy: 4 };
+      checkIn.mood = mood;
+      appState.dailyCheckIn[today] = checkIn;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function setDailyEnergy(level) {
+      const today = getTodayStr();
+      const checkIn = appState.dailyCheckIn[today] || { mood: '😊', energy: 4 };
+      checkIn.energy = Math.max(1, Math.min(5, Number(level) || 1));
+      appState.dailyCheckIn[today] = checkIn;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function toggleHabitToday(id) {
+      const habit = findRecord(appState.habits, id);
+      if (!habit) return showToast('Abitudine non trovata');
+      const today = getTodayStr();
+      habit.completedDates = Array.isArray(habit.completedDates) ? habit.completedDates : [];
+      habit.weekHistory = Array.isArray(habit.weekHistory) ? habit.weekHistory : Array(7).fill(false);
+      const index = habit.completedDates.indexOf(today);
+      if (index === -1) {
+        habit.completedDates.push(today);
+        habit.streak = (Number(habit.streak) || 0) + 1;
+        habit.weekHistory[6] = true;
+      } else {
+        habit.completedDates.splice(index, 1);
+        habit.streak = Math.max(0, (Number(habit.streak) || 0) - 1);
+        habit.weekHistory[6] = false;
+      }
+      saveState();
+      renderNavigation();
+      renderCurrentSection();
+    }
+
+    function setHabitFilter(area) {
+      appState.habitFilter = area;
+      renderCurrentSection();
+    }
+
+    function selectPlannerDate(date) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00`))) {
+        showToast('Data non valida');
+        return;
+      }
+      appState.plannerSelectedDate = date;
+      renderCurrentSection();
+    }
+
+    function toggleTask(id) {
+      const task = findRecord(appState.tasks, id);
+      if (!task) return showToast('Impegno non trovato');
+      task.done = !task.done;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function updateWater(delta) {
+      const goal = Math.max(1, Number(appState.health.waterGoal) || 8);
+      appState.health.waterGlasses = Math.max(0, Math.min(goal, (Number(appState.health.waterGlasses) || 0) + Number(delta)));
+      saveState();
+      renderCurrentSection();
+    }
+
+    function setCyclePhase(phase) {
+      if (!['Mestruale', 'Follicolare', 'Ovulatoria', 'Luteale'].includes(phase)) {
+        showToast('Fase del ciclo non valida');
+        return;
+      }
+      appState.health.cyclePhase = phase;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function toggleSymptom(symptom) {
+      const symptoms = appState.health.symptoms;
+      const index = symptoms.indexOf(symptom);
+      if (index === -1) symptoms.push(symptom);
+      else symptoms.splice(index, 1);
+      saveState();
+      renderCurrentSection();
+    }
+
+    function updateWheelScore(index, score) {
+      const item = appState.personalGrowth.lifeWheel[index];
+      if (!item) return showToast('Area non trovata');
+      item.score = Math.max(1, Math.min(10, Number(score) || 1));
+      saveState();
+      renderCurrentSection();
+    }
+
+    function toggleMilestone(goalId, milestoneId) {
+      const goal = findRecord(appState.goals, goalId);
+      const milestone = goal?.milestones.find(item => item.id === milestoneId);
+      if (!milestone) return showToast('Tappa non trovata');
+      milestone.done = !milestone.done;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function openHabitModal(id = '', defaultArea = 'Salute') {
+      const habit = id ? findRecord(appState.habits, id) : null;
+      if (id && !habit) return showToast('Abitudine non trovata');
+      openRecordModal(habit ? 'Modifica abitudine' : 'Nuova abitudine', 'habit', id, [
+        { name: 'title', label: 'Abitudine', value: habit?.title, required: true },
+        { name: 'area', label: 'Area', type: 'select', options: Object.keys(AREA_META), value: habit?.area || defaultArea },
+        { name: 'time', label: 'Momento della giornata', value: habit?.time || 'Mattina', required: true },
+        { name: 'freq', label: 'Frequenza', type: 'select', options: ['Tutti i giorni', '4 volte/sett.', '3 volte/sett.', 'Lun-Ven', 'Personalizzata'], value: habit?.freq || 'Tutti i giorni' }
+      ]);
+    }
+
+    function deleteHabit(id) {
+      if (!findRecord(appState.habits, id)) return showToast('Abitudine non trovata');
+      if (!window.confirm('Eliminare questa abitudine?')) return;
+      appState.habits = appState.habits.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openTaskModal(id = '') {
+      const task = id ? findRecord(appState.tasks, id) : null;
+      if (id && !task) return showToast('Impegno non trovato');
+      openRecordModal(task ? 'Modifica impegno' : 'Nuovo impegno', 'task', id, [
+        { name: 'title', label: 'Attività', value: task?.title, required: true },
+        { name: 'date', label: 'Data', type: 'date', value: task?.date || appState.plannerSelectedDate || getTodayStr(), required: true },
+        { name: 'time', label: 'Ora', type: 'time', value: task?.time || '09:00', required: true },
+        { name: 'priority', label: 'Priorità', type: 'select', options: ['Bassa', 'Media', 'Alta'], value: task?.priority || 'Media' },
+        { name: 'area', label: 'Area', type: 'select', options: Object.keys(AREA_META), value: task?.area || 'Crescita Personale' }
+      ]);
+    }
+
+    function deleteTask(id) {
+      if (!findRecord(appState.tasks, id)) return showToast('Impegno non trovato');
+      if (!window.confirm('Eliminare questo impegno?')) return;
+      appState.tasks = appState.tasks.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openHealthNotesModal() {
+      openRecordModal('Sonno & note personali', 'health', '', [
+        { name: 'sleepHours', label: 'Ore di sonno', type: 'number', min: 0, max: 24, step: 0.5, value: appState.health.sleepHours, required: true },
+        { name: 'sleepQuality', label: 'Qualità del riposo', type: 'select', options: ['Riposante', 'Buona', 'Discreta', 'Disturbata'], value: appState.health.sleepQuality },
+        { name: 'notes', label: 'Note', type: 'textarea', value: appState.health.notes }
+      ]);
+    }
+
+    function openWorkoutModal(id = '') {
+      const workout = id ? findRecord(appState.fitness.workouts, id) : null;
+      if (id && !workout) return showToast('Allenamento non trovato');
+      openRecordModal(workout ? 'Modifica allenamento' : 'Nuovo allenamento', 'workout', id, [
+        { name: 'type', label: 'Tipo di allenamento', value: workout?.type, required: true },
+        { name: 'date', label: 'Data', type: 'date', value: workout?.date || getTodayStr(), required: true },
+        { name: 'duration', label: 'Durata (minuti)', type: 'number', min: 1, step: 1, value: workout?.duration || 30, required: true },
+        { name: 'intensity', label: 'Intensità', type: 'select', options: ['Leggera', 'Media', 'Alta'], value: workout?.intensity || 'Media' },
+        { name: 'notes', label: 'Note', type: 'textarea', value: workout?.notes }
+      ]);
+    }
+
+    function deleteWorkout(id) {
+      if (!findRecord(appState.fitness.workouts, id)) return showToast('Allenamento non trovato');
+      if (!window.confirm('Eliminare questo allenamento?')) return;
+      appState.fitness.workouts = appState.fitness.workouts.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function editFitnessGoal() {
+      openRecordModal('Obiettivo settimanale', 'fitnessGoal', '', [
+        { name: 'weeklyGoal', label: 'Sessioni desiderate a settimana', type: 'number', min: 1, max: 30, step: 1, value: appState.fitness.weeklyGoal, required: true }
+      ]);
+    }
+
+    function openBookModal(id = '') {
+      const book = id ? findRecord(appState.books, id) : null;
+      if (id && !book) return showToast('Libro non trovato');
+      openRecordModal(book ? 'Modifica libro' : 'Nuovo libro', 'book', id, [
+        { name: 'title', label: 'Titolo', value: book?.title, required: true },
+        { name: 'author', label: 'Autore', value: book?.author, required: true },
+        { name: 'totalPages', label: 'Pagine totali', type: 'number', min: 1, step: 1, value: book?.totalPages || 1, required: true },
+        { name: 'currentPages', label: 'Pagine lette', type: 'number', min: 0, step: 1, value: book?.currentPages || 0, required: true },
+        { name: 'status', label: 'Stato', type: 'select', options: ['Da leggere', 'In lettura', 'Completati'], value: book?.status || 'Da leggere' },
+        { name: 'rating', label: 'Valutazione (1–5)', type: 'number', min: 1, max: 5, step: 1, value: book?.rating || 5, required: true },
+        { name: 'note', label: 'Citazione o nota', type: 'textarea', value: book?.note }
+      ]);
+    }
+
+    function deleteBook(id) {
+      if (!findRecord(appState.books, id)) return showToast('Libro non trovato');
+      if (!window.confirm('Eliminare questo libro?')) return;
+      appState.books = appState.books.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function addBookPages(id, amount) {
+      const book = findRecord(appState.books, id);
+      if (!book) return showToast('Libro non trovato');
+      book.currentPages = Math.min(Number(book.totalPages) || 0, Math.max(0, (Number(book.currentPages) || 0) + Number(amount)));
+      if (book.totalPages > 0 && book.currentPages >= book.totalPages) book.status = 'Completati';
+      else if (book.currentPages > 0 && book.status === 'Da leggere') book.status = 'In lettura';
+      saveState();
+      renderCurrentSection();
+    }
+
+    function openSubjectModal(id = '') {
+      const subject = id ? findRecord(appState.study.subjects, id) : null;
+      if (id && !subject) return showToast('Materia non trovata');
+      openRecordModal(subject ? 'Modifica materia' : 'Nuova materia', 'subject', id, [
+        { name: 'name', label: 'Materia o corso', value: subject?.name, required: true },
+        { name: 'progress', label: 'Avanzamento (%)', type: 'number', min: 0, max: 100, step: 1, value: subject?.progress || 0, required: true },
+        { name: 'nextTopic', label: 'Prossimo passo', value: subject?.nextTopic, required: true }
+      ]);
+    }
+
+    function deleteSubject(id) {
+      if (!findRecord(appState.study.subjects, id)) return showToast('Materia non trovata');
+      if (!window.confirm('Eliminare questa materia?')) return;
+      appState.study.subjects = appState.study.subjects.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function togglePomodoro() {
+      if (pomoRunning) {
+        clearInterval(pomoInterval);
+        pomoInterval = null;
+        pomoRunning = false;
+        renderCurrentSection();
+        return;
+      }
+      if (pomoSecondsLeft <= 0) pomoSecondsLeft = (Number(appState.study.pomodoroMinutes) || 25) * 60;
+      pomoRunning = true;
+      pomoInterval = setInterval(() => {
+        pomoSecondsLeft = Math.max(0, pomoSecondsLeft - 1);
+        const display = document.getElementById('pomoDisplay');
+        if (display) {
+          display.textContent = `${String(Math.floor(pomoSecondsLeft / 60)).padStart(2, '0')}:${String(pomoSecondsLeft % 60).padStart(2, '0')}`;
+        }
+        if (pomoSecondsLeft === 0) {
+          clearInterval(pomoInterval);
+          pomoInterval = null;
+          pomoRunning = false;
+          appState.study.pomodorosToday = (Number(appState.study.pomodorosToday) || 0) + 1;
+          pomoSecondsLeft = (Number(appState.study.pomodoroMinutes) || 25) * 60;
+          saveState(false);
+          showToast('Sessione completata 🍅');
+          renderCurrentSection();
+        }
+      }, 1000);
+      renderCurrentSection();
+    }
+
+    function resetPomodoro() {
+      clearInterval(pomoInterval);
+      pomoInterval = null;
+      pomoRunning = false;
+      pomoSecondsLeft = (Number(appState.study.pomodoroMinutes) || 25) * 60;
+      renderCurrentSection();
+    }
+
+    function openHobbyModal(id = '') {
+      const hobby = id ? findRecord(appState.hobbies, id) : null;
+      if (id && !hobby) return showToast('Hobby non trovato');
+      openRecordModal(hobby ? 'Modifica hobby' : 'Nuovo hobby', 'hobby', id, [
+        { name: 'title', label: 'Hobby', value: hobby?.title, required: true },
+        { name: 'category', label: 'Categoria', value: hobby?.category, required: true },
+        { name: 'status', label: 'Stato', type: 'select', options: ['Da iniziare', 'In corso', 'Attivo', 'In pausa'], value: hobby?.status || 'In corso' },
+        { name: 'lastSession', label: 'Ultima sessione', value: hobby?.lastSession || 'Nuovo' },
+        { name: 'idea', label: 'Prossima idea', type: 'textarea', value: hobby?.idea }
+      ]);
+    }
+
+    function deleteHobby(id) {
+      if (!findRecord(appState.hobbies, id)) return showToast('Hobby non trovato');
+      if (!window.confirm('Eliminare questo hobby?')) return;
+      appState.hobbies = appState.hobbies.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function logHobbyToday(id) {
+      const hobby = findRecord(appState.hobbies, id);
+      if (!hobby) return showToast('Hobby non trovato');
+      hobby.lastSession = 'Oggi';
+      saveState();
+      renderCurrentSection();
+    }
+
+    function openJournalModal() {
+      openRecordModal('Journaling', 'journal', '', [
+        { name: 'journalPrompt', label: 'Spunto di riflessione', value: appState.personalGrowth.journalPrompt, required: true },
+        { name: 'journalEntry', label: 'Il tuo pensiero', type: 'textarea', value: appState.personalGrowth.journalEntry, required: true }
+      ]);
+    }
+
+    function openAddAffirmationModal() {
+      openRecordModal('Aggiungi affermazione', 'affirmation', '', [
+        { name: 'affirmation', label: 'Affermazione positiva', type: 'textarea', required: true }
+      ]);
+    }
+
+    function deleteAffirmation(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= appState.personalGrowth.affirmations.length) {
+        return showToast('Affermazione non trovata');
+      }
+      appState.personalGrowth.affirmations.splice(index, 1);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openBibleReadingModal() {
+      openRecordModal('Lettura della Bibbia', 'bible', '', [
+        { name: 'plan', label: 'Piano', value: appState.spiritual.bibleReading.plan, required: true },
+        { name: 'currentBook', label: 'Libro o brano attuale', value: appState.spiritual.bibleReading.currentBook, required: true },
+        { name: 'lastRead', label: 'Ultimo brano letto', value: appState.spiritual.bibleReading.lastRead, required: true },
+        { name: 'chaptersRead', label: 'Capitoli letti', type: 'number', min: 0, step: 1, value: appState.spiritual.bibleReading.chaptersRead, required: true },
+        { name: 'notes', label: 'Note', type: 'textarea', value: appState.spiritual.bibleReading.notes }
+      ]);
+    }
+
+    function incrementBibleChapters() {
+      appState.spiritual.bibleReading.chaptersRead = (Number(appState.spiritual.bibleReading.chaptersRead) || 0) + 1;
+      saveState();
+      renderCurrentSection();
+    }
+
+    function openPersonalStudyModal(id = '') {
+      const study = id ? findRecord(appState.spiritual.personalStudies, id) : null;
+      if (id && !study) return showToast('Studio non trovato');
+      openRecordModal(study ? 'Modifica studio' : 'Nuovo studio personale', 'personalStudy', id, [
+        { name: 'title', label: 'Titolo dello studio', value: study?.title, required: true },
+        { name: 'verse', label: 'Brano o riferimento', value: study?.verse },
+        { name: 'status', label: 'Stato', type: 'select', options: ['In corso', 'Completato'], value: study?.status || 'In corso' },
+        { name: 'notes', label: 'Appunti', type: 'textarea', value: study?.notes }
+      ]);
+    }
+
+    function deletePersonalStudy(id) {
+      if (!findRecord(appState.spiritual.personalStudies, id)) return showToast('Studio non trovato');
+      if (!window.confirm('Eliminare questo studio?')) return;
+      appState.spiritual.personalStudies = appState.spiritual.personalStudies.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openStudyIdeaModal() {
+      openRecordModal('Nuova idea di studio', 'studyIdea', '', [
+        { name: 'topic', label: 'Tema da approfondire', value: '', required: true },
+        { name: 'category', label: 'Categoria', value: 'Da approfondire', required: true }
+      ]);
+    }
+
+    function promoteIdeaToStudy(id) {
+      const idea = findRecord(appState.spiritual.studyIdeas, id);
+      if (!idea) return showToast('Idea non trovata');
+      appState.spiritual.personalStudies.push({
+        id: createRecordId('study'),
+        title: idea.topic,
+        verse: '',
+        status: 'In corso',
+        notes: ''
+      });
+      appState.spiritual.studyIdeas = appState.spiritual.studyIdeas.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function deleteStudyIdea(id) {
+      if (!findRecord(appState.spiritual.studyIdeas, id)) return showToast('Idea non trovata');
+      if (!window.confirm('Eliminare questa idea?')) return;
+      appState.spiritual.studyIdeas = appState.spiritual.studyIdeas.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openGoalModal(id = '') {
+      const goal = id ? findRecord(appState.goals, id) : null;
+      if (id && !goal) return showToast('Obiettivo non trovato');
+      openRecordModal(goal ? 'Modifica obiettivo' : 'Nuovo obiettivo', 'goal', id, [
+        { name: 'title', label: 'Obiettivo', value: goal?.title, required: true },
+        { name: 'area', label: 'Area', type: 'select', options: Object.keys(AREA_META), value: goal?.area || 'Crescita Personale' },
+        { name: 'term', label: 'Orizzonte temporale', type: 'select', options: ['Breve termine', 'Medio termine', 'Lungo termine'], value: goal?.term || 'Breve termine' },
+        { name: 'milestones', label: 'Tappe (una per riga)', type: 'textarea', value: goal?.milestones.map(item => item.text).join('\n'), required: true }
+      ]);
+    }
+
+    function deleteGoal(id) {
+      if (!findRecord(appState.goals, id)) return showToast('Obiettivo non trovato');
+      if (!window.confirm('Eliminare questo obiettivo?')) return;
+      appState.goals = appState.goals.filter(item => item.id !== id);
+      saveState(false);
+      renderCurrentSection();
+    }
+
+    function openSettingsModal() {
+      const backup = escapeHtml(JSON.stringify(appState, null, 2));
+      openModal('Impostazioni e Backup', `
+        <p class="text-xs text-slate-500">Copia il backup per conservarlo oppure incolla un backup valido per ripristinare i dati.</p>
+        <textarea id="backupData" rows="12" class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[10px] outline-none focus:border-emerald-400">${backup}</textarea>
+        <div class="flex flex-wrap justify-end gap-2 pt-2">
+          <button type="button" onclick="copyBackup()" class="rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-600">Copia backup</button>
+          <button type="button" onclick="restoreBackup()" class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-white">Ripristina</button>
+        </div>
+      `);
+    }
+
+    async function copyBackup() {
+      const field = document.getElementById('backupData');
+      if (!field) return;
+      try {
+        await navigator.clipboard.writeText(field.value);
+        showToast('Backup copiato');
+      } catch (error) {
+        field.focus();
+        field.select();
+        showToast('Seleziona e copia il testo del backup');
+      }
+    }
+
+    function restoreBackup() {
+      const field = document.getElementById('backupData');
+      if (!field || !field.value.trim()) {
+        showToast('Incolla prima un backup');
+        return;
+      }
+      try {
+        appState = ensureValidState(JSON.parse(field.value));
+      } catch (error) {
+        console.error('Backup non valido:', error);
+        showToast('Il backup non è un JSON valido');
+        return;
+      }
+      closeModal();
+      saveState(false);
+      renderNavigation();
+      renderCurrentSection();
+    }
+
+    function resetAllDemoData() {
+      if (!window.confirm('Ripristinare i dati di esempio? I dati attuali verranno sostituiti.')) return;
+      clearInterval(pomoInterval);
+      pomoInterval = null;
+      pomoRunning = false;
+      appState = getDefaultState();
+      pomoSecondsLeft = appState.study.pomodoroMinutes * 60;
+      localStorage.removeItem('MY_LIFE_PWA_DATA_V1');
+      closeModal();
+      saveState(false);
+      renderNavigation();
+      renderCurrentSection();
     }
 
     renderNavigation();
